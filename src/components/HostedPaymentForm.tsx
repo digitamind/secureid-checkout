@@ -1,4 +1,5 @@
 import { useEffect, useRef, useImperativeHandle, forwardRef, useState } from 'react'
+import { getCybersourceScriptUrl } from '../utils/checkoutConfig'
 
 const SCRIPT_ID = 'cybersource-uc-script'
 const PAYMENT_SELECTION_CONTAINER = 'uc-payment-selection-container'
@@ -76,12 +77,12 @@ export const HostedPaymentForm = forwardRef<HostedPaymentFormHandle, HostedPayme
     )
 
     useEffect(() => {
-      const url = scriptUrl ?? import.meta.env.VITE_CYBERSOURCE_SCRIPT_URL
+      const url = scriptUrl ?? getCybersourceScriptUrl()
       if (!url || !captureContext?.trim()) {
         if (!captureContext?.trim()) setStatus('idle')
         else {
           setStatus('error')
-          onError?.('Payment form script URL not configured (VITE_CYBERSOURCE_SCRIPT_URL).')
+          onError?.('Payment form script URL not configured.')
         }
         return
       }

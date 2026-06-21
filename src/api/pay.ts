@@ -1,11 +1,6 @@
 import type { CheckoutErrorResponse } from '../types/session'
 import type { CardDetails } from '../components/CardPaymentForm'
-
-const getBaseUrl = (): string => {
-  const url = import.meta.env.VITE_API_BASE_URL
-  if (url === undefined || url === '') return ''
-  return url.replace(/\/$/, '')
-}
+import { getApiBaseUrl } from '../utils/apiBaseUrl'
 
 /** Browser headers required by Cybersource for 3DS (device/enrollment). Send on pay and 3ds-setup. */
 function getBrowserHeaders(): Record<string, string> {
@@ -50,7 +45,7 @@ export async function fetch3DSSetup(
   sessionId: string,
   cardDetails: CardDetails
 ): Promise<ThreeDSSetupResponse> {
-  const base = getBaseUrl()
+  const base = getApiBaseUrl()
   const url = `${base}/api/v1/public/checkout/sessions/${encodeURIComponent(sessionId)}/3ds-setup`
   const res = await fetch(url, {
     method: 'POST',
@@ -83,7 +78,7 @@ export async function submitPay(
   threeDsReturnUrl?: string,
   referenceId?: string
 ): Promise<PaySuccessResponse> {
-  const base = getBaseUrl()
+  const base = getApiBaseUrl()
   const url = `${base}/api/v1/public/checkout/sessions/${encodeURIComponent(sessionId)}/pay`
   const body: { cardDetails: CardDetails; threeDsReturnUrl?: string; referenceId?: string } = { cardDetails }
   if (threeDsReturnUrl != null && threeDsReturnUrl.trim() !== '') {
@@ -154,16 +149,13 @@ export async function submit3DSReturn(
   sessionId: string,
   payload: ThreeDSReturnPayload
 ): Promise<PaySuccessResponse> {
-  const base = getBaseUrl()
+  const base = getApiBaseUrl()
   const url = `${base}/api/v1/public/checkout/sessions/${encodeURIComponent(sessionId)}/3ds-return`
   let res: Response
   try {
     res = await fetch(url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'ngrok-skip-browser-warning': 'true',
-      },
+      headers: getBrowserHeaders(),
       credentials: 'omit',
       body: JSON.stringify(payload),
     })

@@ -1,0 +1,15 @@
+# Runtime config is written to /config.json at container start from environment below.
+# Rebuild the image only when application code changes — not when URLs change.
+
+services:
+  checkout:
+    build:
+      context: .
+    image: secureid-checkout:latest
+    ports:
+      - "5173:8080"
+    environment:
+      API_BASE_URL: ${API_BASE_URL:-}
+      HOME_URL: ${HOME_URL:-/}
+      MERCHANT_REDIRECT_DELAY_MS: ${MERCHANT_REDIRECT_DELAY_MS:-4000}
+      CYBERSOURCE_SCRIPT_URL: ${CYBERSOURCE_SCRIPT_URL:-}

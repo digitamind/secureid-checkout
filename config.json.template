@@ -1,0 +1,6 @@
+{
+  "apiBaseUrl": "${API_BASE_URL}",
+  "homeUrl": "${HOME_URL}",
+  "merchantRedirectDelayMs": ${MERCHANT_REDIRECT_DELAY_MS},
+  "cybersourceScriptUrl": "${CYBERSOURCE_SCRIPT_URL}"
+}

@@ -79,4 +79,22 @@ describe('CheckoutPage', () => {
     expect(await screen.findByTestId('error-state')).toBeInTheDocument()
     expect(screen.getByText(/Network error/)).toBeInTheDocument()
   })
+
+  it('renders payment successful when session is already paid', async () => {
+    fetchSessionMock.mockResolvedValue({
+      sessionId: 'SESS-PAID',
+      amount: 99.99,
+      currency: 'USD',
+      description: 'Order #42',
+      returnUrl: 'https://merchant.com/checkout-success',
+      paymentStatus: 'CAPTURED',
+      transactionReference: 'TX-PAID-1',
+    })
+
+    renderCheckoutPage('SESS-PAID')
+
+    expect(await screen.findByTestId('checkout-outcome')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: /Payment successful/i })).toBeInTheDocument()
+    expect(screen.queryByTestId('pay-button')).not.toBeInTheDocument()
+  })
 })

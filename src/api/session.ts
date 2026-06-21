@@ -1,20 +1,13 @@
 import type { CheckoutSession, CheckoutErrorResponse } from '../types/session'
-
-const getBaseUrl = (): string => {
-  const url = import.meta.env.VITE_API_BASE_URL
-  if (url === undefined || url === '') {
-    return '' // same origin
-  }
-  return url.replace(/\/$/, '')
-}
+import { getApiBaseUrl } from '../utils/apiBaseUrl'
 
 /**
  * Fetches public session data. No auth required.
- * In dev, use empty VITE_API_BASE_URL so Vite proxies /api to the backend (avoids CORS).
+ * When `VITE_API_BASE_URL` is unset, requests use the current page origin; in dev, keep it unset so Vite proxies `/api` (avoids CORS).
  * @throws on network error or non-2xx response (body may be CheckoutErrorResponse)
  */
 export async function fetchSession(sessionId: string): Promise<CheckoutSession> {
-  const base = getBaseUrl()
+  const base = getApiBaseUrl()
   const url = `${base}/api/v1/public/checkout/sessions/${encodeURIComponent(sessionId)}`
   const res = await fetch(url, {
     credentials: 'omit',
@@ -24,7 +17,7 @@ export async function fetchSession(sessionId: string): Promise<CheckoutSession> 
   if (res.status === 0) {
     throw new SessionError(
       0,
-      'Could not reach the server. In development, ensure the backend runs and VITE_API_BASE_URL is empty so the dev server proxies /api.',
+      'Could not reach the server. In development, ensure the backend runs and the dev server proxies /api to it.',
       undefined,
       'back_to_merchant'
     )
@@ -57,6 +50,8 @@ function normalizeSession(raw: unknown): CheckoutSession {
     description: obj?.description != null ? String(obj.description) : null,
     returnUrl: obj?.returnUrl != null ? String(obj.returnUrl) : null,
     cancelUrl: obj?.cancelUrl != null ? String(obj.cancelUrl) : null,
+    paymentStatus: obj?.paymentStatus != null ? String(obj.paymentStatus) : null,
+    transactionReference: obj?.transactionReference != null ? String(obj.transactionReference) : null,
   }
 }
 

@@ -7,6 +7,7 @@ import { CardPaymentForm, type CardPaymentFormHandle } from '../components/CardP
 import { LoadingState } from '../components/LoadingState'
 import { ErrorState } from '../components/ErrorState'
 import { PaymentOutcomeState, type PaymentOutcomePayload } from '../components/PaymentOutcomeState'
+import { buildMerchantRedirectUrl } from '../utils/redirect'
 
 export function CheckoutPage() {
   const { sessionId } = useParams<{ sessionId: string }>()
@@ -73,6 +74,33 @@ export function CheckoutPage() {
     return (
       <main className="max-w-[420px] mx-auto mt-16 px-4">
         <PaymentOutcomeState outcome={outcome} />
+      </main>
+    )
+  }
+
+  const isPaidSuccess =
+    state.status === 'success' &&
+    state.session.paymentStatus != null &&
+    ['AUTHORIZED', 'CAPTURED'].includes(String(state.session.paymentStatus))
+
+  if (isPaidSuccess) {
+    const returnUrl = state.session.returnUrl != null ? state.session.returnUrl : null
+    const transactionReference = state.session.transactionReference != null ? state.session.transactionReference : null
+    const redirectUrl =
+      returnUrl != null && returnUrl.trim() !== '' && sessionId
+        ? buildMerchantRedirectUrl(returnUrl, { sessionId, status: 'success', transactionReference: transactionReference ?? undefined })
+        : null
+
+    const paymentOutcome: PaymentOutcomePayload = {
+      type: 'success',
+      message: 'Payment approved. You can now continue to the merchant website.',
+      redirectUrl,
+      transactionReference: transactionReference ?? undefined,
+    }
+
+    return (
+      <main className="max-w-[420px] mx-auto mt-16 px-4">
+        <PaymentOutcomeState outcome={paymentOutcome} />
       </main>
     )
   }

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { useEffect } from 'react'
 import { CheckoutActions } from './CheckoutActions'
 import type { CheckoutSession } from '../types/session'
@@ -15,9 +15,19 @@ vi.mock('./DDCIframe', () => ({
   },
 }))
 
+vi.mock('./StepUpIframe', () => ({
+  StepUpIframe: ({ onComplete }: { onComplete: (authenticationTransactionId: string) => void }) => {
+    useEffect(() => {
+      onComplete('auth-tx-1')
+    }, [onComplete])
+    return <div data-testid="stepup-iframe-mock" />
+  },
+}))
+
 vi.mock('../api/pay', () => ({
   submitPay: vi.fn(),
   fetch3DSSetup: vi.fn(),
+  submit3DSReturn: vi.fn(),
   PayError: class PayError extends Error {
     constructor(
       public status: number,
@@ -190,6 +200,10 @@ describe('CheckoutActions', () => {
       stepUpUrl: 'https://acs.example/stepup',
       accessToken: 'token-3ds',
     })
+    vi.mocked(payApi.submit3DSReturn).mockResolvedValue({
+      redirectUrl: 'https://merchant.com/success?ref=CHK-3DS-1',
+      transactionReference: 'CHK-3DS-1',
+    })
     const onOutcome = vi.fn()
     const session: CheckoutSession = {
       sessionId: 'SESS-3DS',
@@ -209,11 +223,22 @@ describe('CheckoutActions', () => {
       expect(payApi.fetch3DSSetup).toHaveBeenCalledWith('SESS-3DS', card)
     })
     await waitFor(() => {
-      expect(screen.getByTestId('3ds-security-message')).toBeInTheDocument()
-      expect(screen.getByText(/Your bank may ask you to verify/)).toBeInTheDocument()
+      expect(screen.getByTestId('3ds-challenge-modal')).toBeInTheDocument()
+      expect(screen.getByText(/Verify your payment/i)).toBeInTheDocument()
+      expect(screen.getByText(/Your bank may ask you to confirm this payment/i)).toBeInTheDocument()
+      expect(screen.getByTestId('stepup-iframe-mock')).toBeInTheDocument()
     })
-    expect(onOutcome).not.toHaveBeenCalled()
-    expect(payApi.submitPay).toHaveBeenCalledWith('SESS-3DS', card, expect.stringContaining('/checkout/SESS-3DS/3ds-return'), 'ref-3ds')
+    expect(screen.getByTestId('pay-button')).toBeDisabled()
+    expect(payApi.submitPay).toHaveBeenCalledWith('SESS-3DS', card, expect.stringContaining('/api/v1/public/checkout/sessions/SESS-3DS/3ds-return'), 'ref-3ds')
+    await waitFor(() => {
+      expect(payApi.submit3DSReturn).toHaveBeenCalledWith('SESS-3DS', {
+        transactionReference: 'CHK-3DS-1',
+        authenticationTransactionId: 'auth-tx-1',
+      })
+    })
+    await waitFor(() => {
+      expect(onOutcome).toHaveBeenCalled()
+    })
   })
 
   it('does not redirect on success inside CheckoutActions', async () => {

@@ -1,13 +1,13 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import type { CheckoutSession } from '../types/session'
 import { buildCancelRedirectUrl } from '../utils/redirect'
-import { submitPay, fetch3DSSetup, PayError, type ThreeDSSetupResponse } from '../api/pay'
+import { getThreeDsReturnBaseUrl } from '../utils/apiBaseUrl'
+import { submitPay, fetch3DSSetup, submit3DSReturn, PayError, type ThreeDSSetupResponse } from '../api/pay'
 import type { CardDetails } from './CardPaymentForm'
 import type { PaymentOutcomePayload } from './PaymentOutcomeState'
 import { DDCIframe } from './DDCIframe'
-
-/** Short delay (ms) before redirecting to 3DS step-up so user sees security message (FR15). */
-const SECURITY_MESSAGE_DELAY_MS = 2500
+import { StepUpIframe } from './StepUpIframe'
+import { Modal } from './Modal'
 
 interface CheckoutActionsProps {
   session: CheckoutSession
@@ -20,8 +20,12 @@ export function CheckoutActions({ session, getCardDetails, focusPaymentForm, onO
   const hasCancelUrl = session.cancelUrl != null && session.cancelUrl.trim() !== ''
   const [submitting, setSubmitting] = useState(false)
   const [payError, setPayError] = useState<{ message: string; suggestedAction?: string } | null>(null)
-  /** When set, show 3DS security message then redirect to stepUpUrl (Story 4.2, FR15). */
-  const [threeDsRedirect, setThreeDsRedirect] = useState<{ stepUpUrl: string; accessToken?: string } | null>(null)
+  /** When set, run StepUp (challenge) in iframe, then complete 3DS via backend. */
+  const [threeDsChallenge, setThreeDsChallenge] = useState<{
+    stepUpUrl: string
+    accessToken?: string
+    transactionReference: string
+  } | null>(null)
   /** When set, DDC iframe is running; onComplete we call pay with referenceId. */
   const [ddcSetup, setDdcSetup] = useState<{ setup: ThreeDSSetupResponse; card: CardDetails } | null>(null)
   const errorRef = useRef<HTMLDivElement>(null)
@@ -32,21 +36,10 @@ export function CheckoutActions({ session, getCardDetails, focusPaymentForm, onO
     }
   }, [payError])
 
-  useEffect(() => {
-    if (!threeDsRedirect) return
-    const t = setTimeout(() => {
-      const url = threeDsRedirect.accessToken
-        ? `${threeDsRedirect.stepUpUrl}${threeDsRedirect.stepUpUrl.includes('?') ? '&' : '?'}accessToken=${encodeURIComponent(threeDsRedirect.accessToken)}`
-        : threeDsRedirect.stepUpUrl
-      window.location.href = url
-    }, SECURITY_MESSAGE_DELAY_MS)
-    return () => clearTimeout(t)
-  }, [threeDsRedirect])
-
   const handleCancel = () => {
     const redirectUrl = hasCancelUrl ? buildCancelRedirectUrl(session.cancelUrl!, session.sessionId) : null
     setPayError(null)
-    setThreeDsRedirect(null)
+    setThreeDsChallenge(null)
     onOutcome({
       type: 'cancelled',
       message: 'Payment cancelled. You can return to the merchant to continue shopping.',
@@ -58,7 +51,15 @@ export function CheckoutActions({ session, getCardDetails, focusPaymentForm, onO
 
   const threeDsReturnUrl =
     typeof window !== 'undefined'
-      ? `${window.location.origin}/checkout/${encodeURIComponent(session.sessionId)}/3ds-return`
+      ? (() => {
+          // Cardinal TermUrl fallback posts an `application/x-www-form-urlencoded` payload (browser navigation).
+          // The step-up iframe (public origin) navigates the browser here, so this must be a public,
+          // browser-reachable origin — never a local/private host (Chrome Private Network Access would
+          // block it and break the challenge modal). `checkoutOrigin` lets the backend redirect back to the SPA.
+          const backendBase = getThreeDsReturnBaseUrl()
+          const checkoutOrigin = window.location.origin
+          return `${backendBase}/api/v1/public/checkout/sessions/${encodeURIComponent(session.sessionId)}/3ds-return?checkoutOrigin=${encodeURIComponent(checkoutOrigin)}`
+        })()
       : undefined
 
   const runPayAfterDdc = useCallback(async () => {
@@ -69,7 +70,11 @@ export function CheckoutActions({ session, getCardDetails, focusPaymentForm, onO
     try {
       const res = await submitPay(session.sessionId, card, threeDsReturnUrl ?? undefined, setup.referenceId)
       if (res.threeDsRequired && res.stepUpUrl) {
-        setThreeDsRedirect({ stepUpUrl: res.stepUpUrl, accessToken: res.accessToken })
+        setThreeDsChallenge({
+          stepUpUrl: res.stepUpUrl,
+          accessToken: res.accessToken,
+          transactionReference: res.transactionReference,
+        })
         setSubmitting(false)
         return
       }
@@ -98,8 +103,10 @@ export function CheckoutActions({ session, getCardDetails, focusPaymentForm, onO
 
   const handlePay = async () => {
     if (!canPay) return
+    // Prevent double-submit while DDC / 3DS security messaging is in progress.
+    if (submitting || ddcSetup || threeDsChallenge) return
     setPayError(null)
-    setThreeDsRedirect(null)
+    setThreeDsChallenge(null)
     setSubmitting(true)
     try {
       const card = getCardDetails ? getCardDetails() : null
@@ -120,7 +127,11 @@ export function CheckoutActions({ session, getCardDetails, focusPaymentForm, onO
       }
       const res = await submitPay(session.sessionId, card)
       if (res.threeDsRequired && res.stepUpUrl) {
-        setThreeDsRedirect({ stepUpUrl: res.stepUpUrl, accessToken: res.accessToken })
+        setThreeDsChallenge({
+          stepUpUrl: res.stepUpUrl,
+          accessToken: res.accessToken,
+          transactionReference: res.transactionReference,
+        })
         setSubmitting(false)
         return
       }
@@ -155,6 +166,55 @@ export function CheckoutActions({ session, getCardDetails, focusPaymentForm, onO
     }
   }
 
+  const handleStepUpComplete = useCallback(async (authenticationTransactionId: string) => {
+    if (!threeDsChallenge) return
+    setSubmitting(true)
+    setPayError(null)
+    try {
+      const res = await submit3DSReturn(session.sessionId, {
+        transactionReference: threeDsChallenge.transactionReference,
+        authenticationTransactionId,
+      })
+      onOutcome({
+        type: 'success',
+        message: 'Payment approved. You can now continue to the merchant website.',
+        redirectUrl: res.redirectUrl && res.redirectUrl.trim() !== '' ? res.redirectUrl : null,
+        transactionReference: res.transactionReference,
+      })
+    } catch (e) {
+      if (e instanceof PayError) {
+        setPayError({
+          message: e.message,
+          suggestedAction: e.suggestedAction ?? 'try_again',
+        })
+      } else {
+        setPayError({
+          message: e instanceof Error ? e.message : 'Verification failed',
+          suggestedAction: 'try_again',
+        })
+      }
+      setThreeDsChallenge(null)
+    } finally {
+      setSubmitting(false)
+    }
+  }, [threeDsChallenge, session.sessionId, onOutcome])
+
+  const handleStepUpError = useCallback((message?: string) => {
+    setThreeDsChallenge(null)
+    setPayError({
+      message: message && message.trim() !== '' ? message : 'Verification failed. Please try again.',
+      suggestedAction: 'try_again',
+    })
+  }, [])
+
+  const handleCloseChallenge = () => {
+    setThreeDsChallenge(null)
+    setPayError({
+      message: 'Verification was closed. You can try again or use another card.',
+      suggestedAction: 'try_again',
+    })
+  }
+
   return (
     <div className="mt-6 pt-5 border-t border-zinc-200 flex flex-col gap-3 items-stretch" data-testid="checkout-actions" role="group" aria-label="Checkout actions">
       {ddcSetup && (
@@ -169,15 +229,27 @@ export function CheckoutActions({ session, getCardDetails, focusPaymentForm, onO
           />
         </>
       )}
-      {threeDsRedirect && (
-        <div
-          role="status"
-          className="w-full p-3 px-4 bg-amber-50 border border-amber-200 rounded-lg text-amber-900"
-          data-testid="3ds-security-message"
-        >
-          <p className="m-0 text-[0.9375rem]">Your bank may ask you to verify this payment. You will be redirected shortly.</p>
-        </div>
-      )}
+      <Modal
+        open={threeDsChallenge != null}
+        title="Verify your payment"
+        description="Your bank may ask you to confirm this payment. Complete verification to continue."
+        onClose={handleCloseChallenge}
+        data-testid="3ds-challenge-modal"
+      >
+        {threeDsChallenge && (
+          <div className="mx-auto w-full max-w-[92vw] sm:max-w-none sm:w-[390px] sm:h-[400px] md:w-[500px] md:h-[600px]">
+            <StepUpIframe
+              visible
+              className="w-full h-full"
+              iframeClassName="w-full h-full rounded-xl border border-zinc-200 bg-white"
+              stepUpUrl={threeDsChallenge.stepUpUrl}
+              accessToken={threeDsChallenge.accessToken ?? ''}
+              onComplete={handleStepUpComplete}
+              onError={handleStepUpError}
+            />
+          </div>
+        )}
+      </Modal>
       {payError && (
         <div
           ref={errorRef}
@@ -204,9 +276,17 @@ export function CheckoutActions({ session, getCardDetails, focusPaymentForm, onO
       <button
         type="button"
         className="w-full sm:w-auto py-2.5 px-5 text-base rounded-lg font-medium bg-securepay-600 text-white border-0 cursor-pointer transition-colors hover:bg-securepay-700 disabled:opacity-60 disabled:cursor-not-allowed"
-        disabled={submitting || !canPay}
+        disabled={submitting || !canPay || ddcSetup != null || threeDsChallenge != null}
         onClick={handlePay}
-        aria-label={submitting ? 'Submitting payment…' : 'Pay Now'}
+        aria-label={
+          submitting
+            ? 'Submitting payment…'
+            : ddcSetup != null
+              ? 'Verifying your device…'
+              : threeDsChallenge != null
+                ? 'Continuing to verification…'
+                : 'Pay Now'
+        }
         data-testid="pay-button"
       >
         {submitting ? 'Submitting…' : 'Pay Now'}
